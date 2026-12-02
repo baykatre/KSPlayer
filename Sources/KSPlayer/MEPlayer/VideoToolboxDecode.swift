@@ -74,6 +74,7 @@ class VideoToolboxDecode: DecodeProtocol {
                 frame.duration = duration
                 frame.size = size
                 self.lastPosition += frame.duration
+                session.assetTrack.videoDecoder = VideoDecoderInfo(type: .asynchronousHardware, name: "VideoToolbox")
                 completionHandler(.success(frame))
             }
             if status == noErr {
@@ -210,6 +211,8 @@ extension CMVideoCodecType {
             return "hvcC"
         case kCMVideoCodecType_VP9:
             return "vpcC"
+        case kCMVideoCodecType_AV1:
+            return "av1C"
         default: return "avcC"
         }
     }

@@ -60,6 +60,9 @@ class FFmpegDecode: DecodeProtocol {
         while true {
             let result = avcodec_receive_frame(codecContext, coreFrame)
             if result == 0, let inputFrame = coreFrame {
+                if packet.assetTrack.mediaType == .video {
+                    reportDecoder(assetTrack: packet.assetTrack, format: inputFrame.pointee.format)
+                }
                 var displayData: MasteringDisplayMetadata?
                 var contentData: ContentLightMetadata?
                 var ambientViewingEnvironment: AmbientViewingEnvironment?
@@ -186,6 +189,20 @@ class FFmpegDecode: DecodeProtocol {
                     completionHandler(.failure(error))
                 }
             }
+        }
+    }
+
+    private var reportedFormat: Int32?
+    private func reportDecoder(assetTrack: FFmpegAssetTrack, format: Int32) {
+        guard format != reportedFormat else {
+            return
+        }
+        reportedFormat = format
+        if format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+            assetTrack.videoDecoder = VideoDecoderInfo(type: .hardware, name: "VideoToolbox")
+        } else {
+            let name = codecContext?.pointee.codec?.pointee.name.map { String(cString: $0) }
+            assetTrack.videoDecoder = VideoDecoderInfo(type: .software, name: name ?? assetTrack.codecName)
         }
     }
 

@@ -18,6 +18,24 @@ public class CircularBuffer<Item: ObjectQueueItem> {
     private let expanding: Bool
     private let sorted: Bool
     private var destroyed = false
+    private var complete = false
+    /// Nothing will be pushed for now: `pop(wait:)` does not wait for more.
+    var isComplete: Bool {
+        get {
+            condition.lock()
+            defer { condition.unlock() }
+            return complete
+        }
+        set {
+            condition.lock()
+            complete = newValue
+            if newValue {
+                condition.broadcast()
+            }
+            condition.unlock()
+        }
+    }
+
     @inline(__always)
     private var _count: Int { Int(tailIndex &- headIndex) }
     @inline(__always)
@@ -88,7 +106,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             return nil
         }
         if headIndex == tailIndex {
-            if wait {
+            if wait, !complete {
                 condition.wait()
                 if destroyed || headIndex == tailIndex {
                     return nil

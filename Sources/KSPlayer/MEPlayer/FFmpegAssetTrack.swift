@@ -40,6 +40,42 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
     var closedCaptionsTrack: FFmpegAssetTrack?
     let isConvertNALSize: Bool
     var seekByBytes = false
+    private let decoderLock = NSLock()
+    private var currentVideoDecoder: VideoDecoderInfo?
+    /// The decoder that produced the latest frame of this video track; nil until there is one.
+    /// It changes when a hardware decoder has to be given up. Can be read from any thread.
+    public internal(set) var videoDecoder: VideoDecoderInfo? {
+        get {
+            decoderLock.lock()
+            defer { decoderLock.unlock() }
+            return currentVideoDecoder
+        }
+        set {
+            decoderLock.lock()
+            currentVideoDecoder = newValue
+            decoderLock.unlock()
+        }
+    }
+
+    private var currentDynamicHDR = Set<HDRType>()
+    /// The per-frame metadata that the latest frame of this video track carries to the display:
+    /// Dolby Vision (`dolby`) and HDR10+ (`hdr10Plus`). `dovi` only says what is in the file.
+    /// Can be read from any thread.
+    public internal(set) var dynamicHDR: Set<HDRType> {
+        get {
+            decoderLock.lock()
+            defer { decoderLock.unlock() }
+            return currentDynamicHDR
+        }
+        set {
+            decoderLock.lock()
+            currentDynamicHDR = newValue
+            decoderLock.unlock()
+        }
+    }
+
+    /// A `VideoToolboxSessionDecode` gave up on this track; a new one must not try again.
+    var sessionDecodeFailed = false
     public var description: String {
         var description = codecName
         if let formatName {
@@ -207,7 +243,11 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
             var extradataSize = Int32(0)
             var extradata = codecpar.extradata
             let atomsData: Data?
-            if let extradata {
+            if codecpar.codec_id == AV_CODEC_ID_AV1 {
+                // AV1 has no NAL units, and extradata can be bare OBUs: always build a clean av1C.
+                atomsData = AV1SequenceHeader(extradata: extradata, size: Int(codecpar.extradata_size))?.configurationRecord
+                isConvertNALSize = false
+            } else if let extradata {
                 extradataSize = codecpar.extradata_size
                 if extradataSize >= 5, extradata[4] == 0xFE {
                     extradata[4] = 0xFF

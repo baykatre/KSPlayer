@@ -88,6 +88,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         }
         if state == .decoding {
             doDecode(packet: packet)
+            decoderMap.values.forEach { $0.drain(endOfStream: false) }
         }
     }
 
@@ -127,7 +128,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
             }
         }
         lastPacketBytes += packet.size
-        let decoder = decoderMap.value(for: packet.assetTrack.trackID, default: makeDecode(assetTrack: packet.assetTrack))
+        let decoder = decoderMap.value(for: packet.assetTrack.trackID, default: makeDecode(assetTrack: packet.assetTrack, packet: packet))
 //        var startTime = CACurrentMediaTime()
         decoder.decodeFrame(from: packet) { [weak self] result in
             guard let self else {
@@ -183,6 +184,13 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
     private var loopPacketQueue: CircularBuffer<Packet>?
     var packetQueue = CircularBuffer<Packet>()
     override var packetCount: Int { packetQueue.count }
+    override var isEndOfFile: Bool {
+        didSet {
+            // Wakes the decoding thread if it has nothing left to decode, or it would never finish.
+            packetQueue.isComplete = isEndOfFile
+        }
+    }
+
     override var isLoopModel: Bool {
         didSet {
             if isLoopModel {
@@ -246,8 +254,16 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
                 decoderMap.values.forEach { $0.doFlushCodec() }
                 state = .decoding
             case .decoding:
+                if packetQueue.count == 0 {
+                    // Nothing to decode for now.
+                    decoderMap.values.forEach { $0.drain(endOfStream: false) }
+                }
                 if isEndOfFile, packetQueue.count == 0 {
-                    state = .finished
+                    decoderMap.values.forEach { $0.drain(endOfStream: true) }
+                    // A seek can have come in while the frames were handed out.
+                    if state == .decoding {
+                        state = .finished
+                    }
                 } else {
                     guard let packet = packetQueue.pop(wait: true), state != .flush, state != .closed else {
                         continue
@@ -295,15 +311,33 @@ protocol DecodeProtocol {
     func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void)
     func doFlushCodec()
     func shutdown()
+    /// Waits for the frames that are being decoded and hands them out. At the end of the stream
+    /// that includes frames held back for reordering.
+    func drain(endOfStream: Bool)
+}
+
+extension DecodeProtocol {
+    func drain(endOfStream _: Bool) {}
 }
 
 extension SyncPlayerItemTrack {
-    func makeDecode(assetTrack: FFmpegAssetTrack) -> DecodeProtocol {
+    func makeDecode(assetTrack: FFmpegAssetTrack, packet: Packet) -> DecodeProtocol {
         autoreleasepool {
             if mediaType == .subtitle {
                 return SubtitleDecode(assetTrack: assetTrack, options: options)
             } else {
-                if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
+                if mediaType == .video, AV1VideoToolboxDecode.canDecode(assetTrack: assetTrack, options: options) {
+                    return AV1VideoToolboxDecode(assetTrack: assetTrack, options: options) { [weak self] in
+                        self?.state != .decoding
+                    }
+                } else if mediaType == .video, HEVCVideoToolboxDecode.canDecode(assetTrack: assetTrack, options: options, packet: packet),
+                          let decoder = HEVCVideoToolboxDecode(assetTrack: assetTrack, options: options, isInterrupted: { [weak self] in
+                              self?.state != .decoding
+                          })
+                {
+                    return decoder
+                } else if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
+                   assetTrack.codecpar.codec_id != AV_CODEC_ID_AV1,
                    let session = DecompressionSession(assetTrack: assetTrack, options: options)
                 {
                     return VideoToolboxDecode(options: options, session: session)

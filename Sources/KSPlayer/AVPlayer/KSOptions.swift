@@ -90,6 +90,9 @@ open class KSOptions {
     public var syncDecodeVideo = false
     public var hardwareDecode = KSOptions.hardwareDecode
     public var asynchronousDecompression = KSOptions.asynchronousDecompression
+    /// Decode HEVC with Dolby Vision (profile 8) or HDR10+ so that its per-frame metadata reaches the
+    /// display. Off: FFmpeg's VideoToolbox hwaccel, which shows the HDR10/HLG/SDR base layer.
+    public var preservesDynamicHDR = true
     public var videoDisable = false
     public var canStartPictureInPictureAutomaticallyFromInline = KSOptions.canStartPictureInPictureAutomaticallyFromInline
     public var automaticWindowResize = true
